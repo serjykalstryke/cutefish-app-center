@@ -11,7 +11,10 @@
             "name": "default",
             "displayName": "Default",
             "generator": "Unix Makefiles",
-            "binaryDir": "${sourceDir}/build"
+            "binaryDir": "${sourceDir}/build",
+            "cacheVariables": {
+                "CMAKE_INSTALL_PREFIX": "/usr"
+            }
         }
     ]
 }
