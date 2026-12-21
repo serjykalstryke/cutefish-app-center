@@ -39,7 +39,7 @@ jobs:
           test "$arch" = "${{ matrix.arch }}"
           cmake -S . -B build -DCMAKE_BUILD_TYPE=Release -DCMAKE_INSTALL_PREFIX=/usr
           cmake --build build --parallel 2
-          python3 scripts/package.py build/cutefish-app-center
+          python3 scripts/package.py build/cutefish-app-center --architecture "$arch"
           deb=$(echo ./cutefish-app-center_*_"$arch".deb)
           test "$(dpkg-deb -f "$deb" Architecture)" = "$arch"
           apt-get install -yqq --no-install-recommends "$deb"

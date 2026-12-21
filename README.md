@@ -109,9 +109,8 @@ app uses its files under `/usr/libexec` and `/usr/share`.
 ### 5. Build and install a local Debian package
 
 ```sh
-python3 scripts/package.py build/cutefish-app-center \
-    --output cutefish-app-center_0.7.0_amd64.deb
-sudo apt install ./cutefish-app-center_0.7.0_amd64.deb
+python3 scripts/package.py build/cutefish-app-center
+sudo apt install "./cutefish-app-center_0.7.0_$(dpkg --print-architecture).deb"
 cutefish-app-center
 ```
 
@@ -120,7 +119,7 @@ runtime libraries and symbols resolve on the build system before writing the
 package. You can run only that check with
 `python3 scripts/package.py build/cutefish-app-center --check-only`.
 
-The current packaging script targets **Debian 13 amd64** and declares the
+The current packaging script targets **Debian 13 amd64 and arm64** and declares the
 required Cutefish toolkit revision and runtime packages. APT resolves those
 dependencies. Installing through the package also adds the launcher, application
 icon, AppStream metadata and local-file associations.
