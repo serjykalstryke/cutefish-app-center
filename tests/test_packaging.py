@@ -33,6 +33,15 @@ class PackagingTests(unittest.TestCase):
         result=self.check('shared');self.assertEqual(result.returncode,0,result.stderr)
         self.assertIn('Runtime dependencies verified',result.stdout)
         self.assertEqual(list(self.root.glob('*.deb')),[])
+    def test_wrong_architecture_is_rejected(self):
+        binary = self.root/'shared'
+        machine = int.from_bytes(binary.read_bytes()[18:20], 'little')
+        wrong = 'arm64' if machine == 62 else 'amd64'
+        result = subprocess.run([sys.executable, str(SCRIPT), str(binary),
+                                 '--architecture', wrong, '--check-only'],
+                                capture_output=True, text=True)
+        self.assertNotEqual(result.returncode, 0)
+        self.assertIn('Architecture mismatch', result.stderr)
     def test_static_runtime_is_rejected(self):
         result=self.check('static');self.assertNotEqual(result.returncode,0)
         self.assertIn('link directly to shared libstdc++',result.stderr)

@@ -1,0 +1,52 @@
+name: Native Debian packages
+on:
+  workflow_dispatch:
+  push:
+    branches: [release/native-packages]
+    tags: ['v*']
+permissions:
+  contents: read
+jobs:
+  package:
+    strategy:
+      fail-fast: false
+      matrix:
+        include:
+          - arch: amd64
+            runner: ubuntu-24.04
+          - arch: arm64
+            runner: ubuntu-24.04-arm
+    runs-on: ${{ matrix.runner }}
+    container: debian:13
+    steps:
+      - name: Install Cutefish build dependencies
+        shell: bash
+        run: |
+          set -euo pipefail
+          apt-get update -qq
+          apt-get install -yqq --no-install-recommends curl ca-certificates git
+          curl -fsSL https://download.cutefish.org/debian/cutefish.asc -o /etc/apt/keyrings/cutefish.asc
+          echo '70f0426c43a1dc2333ee7795869c1b5b4e9a9a26f4bc2bc8772286af982aa02a  /etc/apt/keyrings/cutefish.asc' | sha256sum -c -
+          echo 'deb [signed-by=/etc/apt/keyrings/cutefish.asc] https://download.cutefish.org/debian trixie-nightly main' > /etc/apt/sources.list.d/cutefish.list
+          apt-get update -qq
+          apt-get install -yqq --no-install-recommends build-essential cmake python3 cutefish-toolkit pkg-config libwayland-dev libxkbcommon-dev libegl-dev libgles-dev libsystemd-dev
+      - uses: actions/checkout@v4
+      - name: Build, verify and install
+        shell: bash
+        run: |
+          set -euo pipefail
+          arch=$(dpkg --print-architecture)
+          test "$arch" = "${{ matrix.arch }}"
+          cmake -S . -B build -DCMAKE_BUILD_TYPE=Release -DCMAKE_INSTALL_PREFIX=/usr
+          cmake --build build --parallel 2
+          python3 scripts/package.py build/cutefish-app-center --architecture "$arch"
+          deb=$(echo ./cutefish-app-center_*_"$arch".deb)
+          test "$(dpkg-deb -f "$deb" Architecture)" = "$arch"
+          apt-get install -yqq --no-install-recommends "$deb"
+          cmp build/cutefish-app-center /usr/bin/cutefish-app-center
+          python3 scripts/package.py /usr/bin/cutefish-app-center --check-only
+      - uses: actions/upload-artifact@v4
+        with:
+          name: cutefish-app-center-${{ matrix.arch }}
+          path: '*.deb'
+          if-no-files-found: error

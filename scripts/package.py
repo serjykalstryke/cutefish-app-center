@@ -4,7 +4,6 @@ import argparse
 import os
 import re
 from pathlib import Path
-import platform
 import shutil
 import subprocess
 import tempfile
@@ -26,25 +25,22 @@ def check_runtime(binary):
 
 parser=argparse.ArgumentParser()
 parser.add_argument('binary',type=Path)
-parser.add_argument('--architecture',type=str,default=None)
+parser.add_argument('--architecture',choices=('amd64','arm64'),help='Require a matching binary architecture')
 parser.add_argument('--check-only',action='store_true',help='Check runtime linkage without creating a package')
 parser.add_argument('--output',type=Path,default=None)
 args=parser.parse_args()
+# ELF64 little-endian e_machine identifies the actual build target.
+with args.binary.open('rb') as binary:
+ header = binary.read(20)
+arch = {62: 'amd64', 183: 'arm64'}.get(int.from_bytes(header[18:20], 'little'))
+if len(header) != 20 or header[:6] != b'\x7fELF\x02\x01' or not arch:
+ raise SystemExit('Packaging requires an amd64 or arm64 Linux ELF executable.')
+if args.architecture and args.architecture != arch:
+ raise SystemExit(f'Architecture mismatch: binary is {arch}, requested {args.architecture}.')
+
 check_runtime(args.binary)
 if args.check_only:raise SystemExit(0)
 source=Path(__file__).resolve().parents[1]
-
-arch = args.architecture
-if not arch:
- machine = platform.machine()
- if machine == 'x86_64':
-  arch = 'amd64'
- elif machine == 'aarch64':
-  arch = 'arm64'
-
-if arch == None:
- print('error: could not autodetect target architecture, set explicitly using --architecture flag', file=sys.stderr)
- raise SystemExit(1)
 
 if args.output == None:
  args.output = Path('cutefish-app-center_0.7.0_' + arch + '.deb')
