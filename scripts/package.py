@@ -4,6 +4,7 @@ import argparse
 import os
 import re
 from pathlib import Path
+import platform
 import shutil
 import subprocess
 import tempfile
@@ -25,12 +26,29 @@ def check_runtime(binary):
 
 parser=argparse.ArgumentParser()
 parser.add_argument('binary',type=Path)
+parser.add_argument('--architecture',type=str,default=None)
 parser.add_argument('--check-only',action='store_true',help='Check runtime linkage without creating a package')
-parser.add_argument('--output',type=Path,default=Path('cutefish-app-center_0.7.0_amd64.deb'))
+parser.add_argument('--output',type=Path,default=None)
 args=parser.parse_args()
 check_runtime(args.binary)
 if args.check_only:raise SystemExit(0)
 source=Path(__file__).resolve().parents[1]
+
+arch = args.architecture
+if not arch:
+ machine = platform.machine()
+ if machine == 'x86_64':
+  arch = 'amd64'
+ elif machine == 'aarch64':
+  arch = 'arm64'
+
+if arch == None:
+ print('error: could not autodetect target architecture, set explicitly using --architecture flag', file=sys.stderr)
+ raise SystemExit(1)
+
+if args.output == None:
+ args.output = Path('cutefish-app-center_0.7.0_' + arch + '.deb')
+
 with tempfile.TemporaryDirectory(prefix='cutefish-app-center-package-') as temp:
  root=Path(temp)
  def copy(src,dest,executable=False):
@@ -57,7 +75,7 @@ with tempfile.TemporaryDirectory(prefix='cutefish-app-center-package-') as temp:
  (root/'DEBIAN').mkdir()
  (root/'DEBIAN/control').write_text(f'''Package: cutefish-app-center
 Version: 0.7.0
-Architecture: amd64
+Architecture: {arch}
 Maintainer: Cutefish App Center contributors
 Provides: cutefish-store (= 0.7.0)
 Replaces: cutefish-store
