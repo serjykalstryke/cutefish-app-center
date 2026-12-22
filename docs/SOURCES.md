@@ -75,9 +75,19 @@ or guarantee that every publisher provides beta/nightly builds.
 ## Snap
 
 If Flatpak or Snap support is absent, **Install Support** reviews installation of
-the fixed Debian package `flatpak` or `snapd` through PackageKit. For an installed
-but stopped Snap service, **Start Snap Support** requests starting `snapd.socket`
-through systemd’s normal authorization. It does not alter boot-time service policy.
+the fixed Debian package `flatpak` or `snapd` through PackageKit.
+
+After installing `snapd`, App Center automatically starts Snap support through
+systemd and verifies API availability and initial seeding. Administrator
+authorization remains with the existing system services.
+
+If installation succeeds but initialization fails, the installed package is
+retained. Open Software Sources and use **Start Snap Support** to retry
+initialization without reinstalling the package.
+
+The provider reports local readiness independently of Snap Store connectivity.
+Partial confinement is disclosed as a security warning. App Center does not
+alter boot-time service policy or weaken system security settings.
 
 Snap uses the Snap Store. Its **Catalog release** dropdown selects Stable or Beta
 for new search results. Beta searches include non-stable Store matches, verify

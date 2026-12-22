@@ -82,6 +82,244 @@ class SourceTests(unittest.TestCase):
    b.plan_source(self.target(repository_url='https://example.org/repo.flatpakrepo'),'add')
   F.Remote.new_from_file.return_value.set_gpg_verify.assert_called_once_with(True)
 
+class SnapSetupTests(unittest.TestCase):
+    def test_ready_provider(self):
+        from unittest.mock import patch
+        from types import SimpleNamespace
+
+        info = {"version": "2.78", "confinement": "strict"}
+
+        with patch.object(b, "snap_api", return_value={"result": info}), \
+             patch.object(b.subprocess, "run",
+                          return_value=SimpleNamespace(returncode=0)):
+            self.assertEqual(b.snap_provider_readiness(), info)
+
+    def test_incomplete_seed_is_not_ready(self):
+        from unittest.mock import patch
+        from types import SimpleNamespace
+
+        with patch.object(b, "snap_api", return_value={"result": {}}), \
+             patch.object(b.subprocess, "run",
+                          return_value=SimpleNamespace(returncode=3)):
+            with self.assertRaises(b.AppCenterError):
+                b.snap_provider_readiness()
+
+    def test_unavailable_service_is_not_ready(self):
+        from unittest.mock import patch
+
+        with patch.object(b, "snap_api",
+                          side_effect=b.AppCenterError("Unavailable")):
+            with self.assertRaises(b.AppCenterError):
+                b.snap_provider_readiness()
+
+    def test_partial_confinement_preserves_readiness(self):
+        from unittest.mock import patch
+        from types import SimpleNamespace
+
+        info = {"version": "2.78", "confinement": "partial"}
+
+        with patch.object(b, "snap_api", return_value={"result": info}), \
+             patch.object(b.subprocess, "run",
+                          return_value=SimpleNamespace(returncode=0)):
+            result = b.snap_provider_readiness()
+            self.assertEqual(result["confinement"], "partial")
+
+    def test_seed_check_timeout_is_reported(self):
+        from unittest.mock import patch
+        from subprocess import TimeoutExpired
+
+        with patch.object(b, "snap_api", return_value={"result": {}}), \
+             patch.object(b.subprocess, "run",
+                          side_effect=TimeoutExpired("systemctl", 5)):
+            with self.assertRaises(b.AppCenterError):
+                b.snap_provider_readiness()
+
+
+class SnapProviderRecoveryTests(unittest.TestCase):
+    def test_stale_socket_does_not_indicate_installed_provider(self):
+        with patch.object(b.shutil, "which", return_value=None), \
+             patch.object(Path, "exists", return_value=True), \
+             patch.object(b, "debian_sources", return_value=[]), \
+             patch.object(b, "debian_release_system") as release, \
+             patch.object(b, "snap_provider_readiness") as readiness:
+            release.return_value.status.return_value = {}
+            result = b.software_sources()
+
+        provider = next(
+            p for p in result["providers"] if p["id"] == "snap"
+        )
+        self.assertFalse(provider["installed"])
+        self.assertFalse(provider["available"])
+        readiness.assert_not_called()
+
+    def test_management_excludes_uninstalled_snap(self):
+        with patch.object(b.shutil, "which", return_value=None), \
+             patch.object(Path, "exists", return_value=True):
+            self.assertEqual(b.management_sources(), ["deb"])
+
+    def test_installed_but_unavailable_provider_can_be_recovered(self):
+        def executable(name):
+            return "/usr/bin/snap" if name == "snap" else None
+
+        with patch.object(b.shutil, "which", side_effect=executable), \
+             patch.object(b, "debian_sources", return_value=[]), \
+             patch.object(b, "debian_release_system") as release, \
+             patch.object(b, "snap_provider_readiness",
+                          side_effect=b.AppCenterError("Unavailable")):
+            release.return_value.status.return_value = {}
+            result = b.software_sources()
+
+        provider = next(
+            p for p in result["providers"] if p["id"] == "snap"
+        )
+        self.assertTrue(provider["installed"])
+        self.assertFalse(provider["available"])
+
+    def test_initialization_starts_required_units(self):
+        from gi.repository import Gio
+
+        bus = Mock()
+        info = {"version": "2.78", "confinement": "strict"}
+
+        with patch.object(Gio, "bus_get_sync", return_value=bus), \
+             patch.object(b, "progress"), \
+             patch.object(b, "snap_provider_readiness",
+                          return_value=info):
+            self.assertEqual(b.initialize_snap_support(), info)
+
+        calls = bus.call_sync.call_args_list
+        self.assertEqual(len(calls), 2)
+
+        units = []
+        for call in calls:
+            args = call.args
+            self.assertEqual(args[3], "StartUnit")
+            self.assertEqual(
+                args[6],
+                Gio.DBusCallFlags.ALLOW_INTERACTIVE_AUTHORIZATION
+            )
+            unit, mode = args[4].unpack()
+            self.assertEqual(mode, "replace")
+            units.append(unit)
+
+        self.assertEqual(
+            units,
+            ["snapd.socket", "snapd.seeded.service"]
+        )
+
+    def test_initialization_retries_until_ready(self):
+        from gi.repository import Gio
+
+        info = {"version": "2.78"}
+
+        with patch.object(Gio, "bus_get_sync", return_value=Mock()), \
+             patch.object(b, "progress"), \
+             patch.object(b.time, "sleep") as sleep, \
+             patch.object(
+                 b, "snap_provider_readiness",
+                 side_effect=[
+                     b.AppCenterError("Not ready"),
+                     info
+                 ]
+             ) as readiness:
+            self.assertEqual(b.initialize_snap_support(), info)
+
+        self.assertEqual(readiness.call_count, 2)
+        sleep.assert_called_once_with(1)
+
+    def test_initialization_timeout_is_reported(self):
+        from gi.repository import Gio
+
+        with patch.object(Gio, "bus_get_sync", return_value=Mock()), \
+             patch.object(b, "progress"), \
+             patch.object(b.time, "sleep"), \
+             patch.object(b.time, "monotonic",
+                          side_effect=[0, 1, 121]), \
+             patch.object(b, "snap_provider_readiness",
+                          side_effect=b.AppCenterError("Not ready")):
+            with self.assertRaisesRegex(
+                b.AppCenterError,
+                "initialization could not be confirmed"
+            ):
+                b.initialize_snap_support()
+
+
+class SnapSetupTransactionTests(unittest.TestCase):
+    def install_package(self, package, setup_error=None):
+        from unittest.mock import patch, Mock
+
+        pk = Mock()
+        pk.transaction.return_value = ([], [])
+
+        plan = {
+            "target": {"source": "deb", "id": package},
+            "action": "install",
+        }
+
+        with patch.object(
+            b, "pk_args",
+            return_value=(pk, "InstallPackages", "", [])
+        ), patch.object(
+            b, "initialize_snap_support",
+            side_effect=setup_error
+        ) as initialize:
+            result = b.apply_software_plan(plan, [])
+            pk.transaction.assert_called_once()
+
+            return result, initialize.call_count
+
+    def test_snap_install_initializes_provider(self):
+        result, calls = self.install_package("snapd")
+        self.assertEqual(calls, 1)
+        self.assertFalse(result.get("setup_pending", False))
+
+    def test_failed_initialization_preserves_installation(self):
+        result, calls = self.install_package(
+            "snapd", b.AppCenterError("Initialization timed out")
+        )
+        self.assertEqual(calls, 1)
+        self.assertTrue(result["setup_pending"])
+        self.assertIn("installed", result["message"])
+        self.assertIn("retry", result["message"])
+
+    def test_authorization_denial_preserves_installation(self):
+        result, calls = self.install_package(
+            "snapd", b.AppCenterError("Authorization denied")
+        )
+        self.assertEqual(calls, 1)
+        self.assertTrue(result["setup_pending"])
+        self.assertIn("Authorization denied", result["message"])
+
+    def test_unrelated_package_does_not_initialize_snap(self):
+        result, calls = self.install_package("flatpak")
+        self.assertEqual(calls, 0)
+        self.assertFalse(result.get("setup_pending", False))
+
+    def test_failed_package_install_does_not_initialize(self):
+        from unittest.mock import patch, Mock
+
+        pk = Mock()
+        pk.transaction.side_effect = b.AppCenterError(
+            "Installation failed"
+        )
+
+        plan = {
+            "target": {"source": "deb", "id": "snapd"},
+            "action": "install",
+        }
+
+        with patch.object(
+            b, "pk_args",
+            return_value=(pk, "InstallPackages", "", [])
+        ), patch.object(
+            b, "initialize_snap_support"
+        ) as initialize:
+            with self.assertRaises(b.AppCenterError):
+                b.apply_software_plan(plan, [])
+
+            initialize.assert_not_called()
+
+
 class ChannelTests(unittest.TestCase):
  def setUp(self):
   self.temp=tempfile.TemporaryDirectory();self.env=patch.dict(os.environ,{'XDG_STATE_HOME':self.temp.name});self.env.start()
