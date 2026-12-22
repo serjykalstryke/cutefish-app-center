@@ -830,7 +830,7 @@ class AppCenter
 
         m_window.onCloseRequested = [this]
         {
-            if (m_mutating)
+            if (m_mutating || m_transactionProcess)
             {
                 m_status->setText("Please wait for the software operation to "
                                   "finish before closing the store.");
@@ -1018,6 +1018,18 @@ class AppCenter
         size(m_bar, 110, 6);
         m_bar->setVisible(false);
 
+        // Keep software transaction feedback independent of catalog requests.
+        m_transactionFooter = main->addChild<ui::Row>();
+        m_transactionFooter->setSpacing(12);
+        size(m_transactionFooter, -1, 28, true);
+
+        m_transactionStatus = label(m_transactionFooter, "", 11);
+        size(m_transactionStatus, -1, -1, true);
+
+        m_transactionBar = m_transactionFooter->addChild<ui::ProgressBar>();
+        size(m_transactionBar, 150, 6);
+        m_transactionFooter->setVisible(false);
+
         auto *metadata = main->addChild<ui::Row>();
         m_metadataControls = metadata;
         metadata->setSpacing(12);
@@ -1111,6 +1123,27 @@ class AppCenter
     }
 
   private:
+    void showTransactionProgress(const std::string &text, const J &percent)
+    {
+        m_transactionFooter->setVisible(true);
+        m_transactionStatus->setText(text);
+
+        const bool measured = percent.isNumber();
+        m_transactionBar->setIndeterminate(!measured);
+
+        if (measured)
+            m_transactionBar->setValue(
+                std::clamp(percent.toDouble() / 100., 0., 1.));
+    }
+
+    void hideTransactionProgress()
+    {
+        m_transactionFooter->setVisible(false);
+        m_transactionStatus->setText("");
+        m_transactionBar->setIndeterminate(false);
+        m_transactionBar->setValue(0.);
+    }
+
     void busy(bool value, bool mutating = false)
     {
         m_busy = value;
@@ -1125,8 +1158,8 @@ class AppCenter
         m_source->setEnabled(!value);
         m_reload->setEnabled(!value);
         m_back->setEnabled(!value);
-        m_refresh->setEnabled(!value);
-        m_flatpakRefresh->setEnabled(!value);
+        m_refresh->setEnabled(!value && !m_transactionProcess);
+        m_flatpakRefresh->setEnabled(!value && !m_transactionProcess);
 
         if (value)
             m_footer->setVisible(true);
@@ -1134,7 +1167,7 @@ class AppCenter
         m_softwareView->setEnabled(!value);
         m_updateFilter->setEnabled(!value);
         m_updateHistory->setEnabled(!value && !m_preview);
-        m_updateAll->setEnabled(!value && m_updatesLoaded && m_updatesComplete && m_updateCount > 0);
+        m_updateAll->setEnabled(!value && !m_transactionProcess && m_updatesLoaded && m_updatesComplete && m_updateCount > 0);
 
         if (!value && m_libraryRenderPending)
         {
@@ -1149,6 +1182,9 @@ class AppCenter
 
         m_list->setEnabled(!value || m_showingCachedUpdates);
         m_detail->setEnabled(!value);
+
+        if (!value && m_transactionRefreshPending)
+            m_app.loop().post([this] { refreshAfterTransaction(); });
     }
 
     void request(const J &data, std::function<void(const J &)> done, bool mutating = false,
@@ -1157,6 +1193,19 @@ class AppCenter
     {
         if (m_preview || m_busy)
             return;
+
+        if (m_transactionProcess)
+        {
+            const auto op = str(data, "op");
+            if (mutating || op.starts_with("plan") ||
+                op.starts_with("apply") ||
+                op.starts_with("refresh"))
+            {
+                message("Software operation",
+                        "Wait for the current software operation to finish.");
+                return;
+            }
+        }
 
         cancelDetails();
         cancelIcons();
@@ -1582,6 +1631,9 @@ class AppCenter
 
     void startUpdateCheck(bool fresh = false)
     {
+        if (m_transactionProcess)
+            return;
+
         cancelUpdateCheck();
 
         m_updatesLoaded = false;
@@ -1801,7 +1853,7 @@ class AppCenter
         m_updateSummary->setText(summary);
         m_updateAll->setText(eligible && !m_showingCachedUpdates ? "Update All (" + std::to_string(eligible) + ")"
                                                                  : "Update All");
-        m_updateAll->setEnabled(!m_busy && m_updatesLoaded && m_updatesComplete && eligible > 0);
+        m_updateAll->setEnabled(!m_busy && !m_transactionProcess && m_updatesLoaded && m_updatesComplete && eligible > 0);
         m_updateAll->setToolTip("Review updates for all software and sources, including system "
                                 "packages and runtimes hidden by the current filters.");
 
@@ -3359,7 +3411,7 @@ class AppCenter
 
         auto quit = [this]
         {
-            if (m_mutating)
+            if (m_mutating || m_transactionProcess)
                 message("Software operation", "Please wait for the software operation to finish "
                                               "before quitting.");
             else
@@ -3822,7 +3874,7 @@ class AppCenter
             size(button, -1, 40, true);
             button->setDestructive(action == "remove");
             button->setEnabled(
-                !m_preview &&
+                !m_preview && !m_transactionProcess &&
                 !((action == "install" || action == "switch-channel") && item["channel_unavailable"].toBool()) &&
                 !(action == "remove" && (item["protected"].toBool() || str(item, "ref_kind") == "runtime")) &&
                 !(action == "update" && item["update_blocked"].toBool()));
@@ -3832,7 +3884,7 @@ class AppCenter
             {
                 auto *remove = actions->addChild<ui::Button>("Remove");
                 size(remove, -1, 40, true);
-                remove->setEnabled(!m_preview && !item["protected"].toBool() && str(item, "ref_kind") != "runtime");
+                remove->setEnabled(!m_preview && !m_transactionProcess && !item["protected"].toBool() && str(item, "ref_kind") != "runtime");
                 remove->onClicked = [this, item] { prepare(item, "remove"); };
             }
 
@@ -3913,6 +3965,131 @@ class AppCenter
             label(panel, "Snapd manages automatic updates for installed snaps.", 11, 400, true);
     }
 
+    void refreshAfterTransaction()
+    {
+        if (m_busy || !m_transactionRefreshPending)
+            return;
+
+        m_transactionRefreshPending = false;
+
+        cancelDetails();
+        cancelIcons();
+        cancelDiscover();
+        cancelUpdateCheck();
+
+        m_sourcesLoaded = false;
+        m_featuredLoaded = false;
+        m_libraryLoaded = false;
+        m_updatesLoaded = false;
+        m_libraryRenderPending = false;
+
+        discardStartupUpdates();
+        refresh();
+    }
+
+    void finishSnapTransaction(const J &result, const std::string &errors)
+    {
+        m_transactionProcess.reset();
+        hideTransactionProgress();
+
+        m_restartRequired =
+            m_restartRequired || result["restart"].toBool();
+
+        m_transactionRefreshPending = true;
+
+        if (!m_busy)
+            busy(false);
+
+        if (result["ok"].toBool())
+        {
+            auto text = str(result, "message");
+            const auto warning = str(result, "history_warning");
+
+            if (!warning.empty())
+                text += "\n" + warning;
+
+            message("Software changes complete", text);
+        }
+        else
+        {
+            auto error = str(result, "error");
+
+            if (error.empty())
+                error = errors.empty()
+                    ? "The software service stopped without returning a result."
+                    : errors;
+
+            message("Software operation", error);
+        }
+    }
+
+    void startSnapTransaction(const J &plan)
+    {
+        if (m_preview || m_busy || m_transactionProcess)
+            return;
+
+        cancelUpdateCheck();
+
+        m_transactionProcess =
+            std::make_unique<base::Process>(&m_app.loop());
+
+        m_transactionBuffer.clear();
+
+        showTransactionProgress(
+            "Preparing Snap: " + str(plan["target"], "name"),
+            J{});
+
+        busy(false);
+
+        if (m_selectedVariant < m_variants.size())
+            renderDetails(m_selectedVariant);
+
+        m_transactionProcess->setStandardInput(
+            J::object({{"op", "apply"}, {"plan", plan}}).serialize() + "\n");
+
+        m_transactionProcess->onStandardOutput =
+            [this](std::string_view bytes)
+        {
+            m_transactionBuffer.append(bytes);
+
+            size_t end;
+
+            while ((end = m_transactionBuffer.find('\n')) != std::string::npos)
+            {
+                auto line = m_transactionBuffer.substr(0, end);
+                m_transactionBuffer.erase(0, end + 1);
+
+                auto event = J::parse(line);
+
+                if (event && str(*event, "event") == "progress")
+                    showTransactionProgress(
+                        str(*event, "message"), (*event)["percent"]);
+            }
+        };
+
+        m_transactionProcess->onFinished = [this](int, bool)
+        {
+            auto output = m_transactionProcess->standardOutput();
+            auto errors = m_transactionProcess->standardError();
+
+            m_app.loop().post([this, output, errors]
+            {
+                finishSnapTransaction(backendResult(output), errors);
+            });
+        };
+
+        std::string backend = APP_CENTER_BACKEND;
+
+        if (const char *env = std::getenv("CUTEFISH_APP_CENTER_BACKEND"))
+            backend = env;
+
+        if (!m_transactionProcess->start("/usr/bin/python3", {backend}))
+        {
+            finishSnapTransaction(
+                J{}, "Could not start the software service.");
+        }
+    }
+
     void prepare(const J &item, const std::string &action)
     {
         request(J::object({{"op", "plan"}, {"target", item}, {"action", action}}),
@@ -3957,6 +4134,13 @@ class AppCenter
                     confirm->onClicked = [this, plan]
                     {
                         m_review->close();
+
+                        if (str(plan["target"], "source") == "snap")
+                        {
+                            startSnapTransaction(plan);
+                            return;
+                        }
+
                         request(
                             J::object({{"op", "apply"}, {"plan", plan}}),
                             [this](const J &result)
@@ -4020,6 +4204,9 @@ class AppCenter
     ui::Row *m_controls, *m_footer, *m_metadataControls;
     DropPanel *m_dropZone = nullptr;
     ui::ProgressBar *m_bar;
+    ui::Row *m_transactionFooter;
+    ui::Label *m_transactionStatus;
+    ui::ProgressBar *m_transactionBar;
     ui::ScrollView *m_list, *m_detail;
     std::vector<NavigationItem *> m_nav;
     std::vector<std::string> m_navPages;
@@ -4030,6 +4217,9 @@ class AppCenter
     std::map<std::string, std::string> m_sourceChoices;
     std::unique_ptr<base::Process> m_process, m_detailProcess, m_discoverProcess, m_iconProcess, m_updateProcess;
     std::unique_ptr<base::Process> m_updateStatusProcess;
+    std::unique_ptr<base::Process> m_transactionProcess;
+    std::string m_transactionBuffer;
+    bool m_transactionRefreshPending = false;
     base::Timer m_debounce, m_iconDebounce;
     std::unique_ptr<ui::FileChooser> m_chooser;
     std::unique_ptr<UpdateOperation> m_updateOperation;
