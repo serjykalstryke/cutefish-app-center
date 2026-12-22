@@ -16,7 +16,7 @@
 
 ## Install
 
-App Center [0.7.0][release] runs on Debian 13 with the Cutefish desktop.
+App Center [0.8.0][release] runs on Debian 13 with the Cutefish desktop.
 Make sure the [Cutefish APT repository][apt] is enabled so APT can install
 the native toolkit. Run `dpkg --print-architecture` to pick your download.
 
@@ -33,7 +33,7 @@ folder and run
 arch=$(dpkg --print-architecture)
 sudo apt update
 sudo apt install \
-  "./cutefish-app-center_0.7.0_$arch.deb"
+  "./cutefish-app-center_0.8.0_$arch.deb"
 sudo apt update
 ```
 
@@ -83,10 +83,10 @@ or read the [contribution guidelines](CONTRIBUTING.md) and
 
 An independent community project by David Stinnett · [BSD 3-Clause License](LICENSE)
 
-[release]: https://github.com/serjykalstryke/cutefish-app-center/releases/tag/v0.7.0
+[release]: https://github.com/serjykalstryke/cutefish-app-center/releases/tag/v0.8.0
 [apt]: https://github.com/cutefishos/packaging#apt-repository
-[amd64]: https://github.com/serjykalstryke/cutefish-app-center/releases/download/v0.7.0/cutefish-app-center_0.7.0_amd64.deb
-[arm64]: https://github.com/serjykalstryke/cutefish-app-center/releases/download/v0.7.0/cutefish-app-center_0.7.0_arm64.deb
-[checksums]: https://github.com/serjykalstryke/cutefish-app-center/releases/download/v0.7.0/SHA256SUMS
+[amd64]: https://github.com/serjykalstryke/cutefish-app-center/releases/download/v0.8.0/cutefish-app-center_0.8.0_amd64.deb
+[arm64]: https://github.com/serjykalstryke/cutefish-app-center/releases/download/v0.8.0/cutefish-app-center_0.8.0_arm64.deb
+[checksums]: https://github.com/serjykalstryke/cutefish-app-center/releases/download/v0.8.0/SHA256SUMS
 [sources]: docs/screenshots/software-sources.png
 [review]: docs/screenshots/install-review.png
