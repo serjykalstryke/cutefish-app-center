@@ -1,6 +1,14 @@
 # Changelog
 
-## Unreleased
+## 0.8.0 — 2026-12-22
+
+- Provide native AMD64 and ARM64 Debian installers.
+- Add account-specific Flatpak sandbox permission management.
+- Unify Snap and Flatpak permission controls using native toggle switches.
+- Support read-only and read/write Flatpak filesystem access.
+- Default newly enabled filesystem permissions to read-only.
+- Allow confirmed resets of application-specific Flatpak overrides.
+- Verify effective Flatpak permission changes and reject stale permission states.
 
 - Automatically initialize Snap services after installing Snap support.
 - Allow recovery of installed but unavailable Snap support without reinstallation.

@@ -30,7 +30,7 @@ operations disabled, run `./build/cutefish-app-center --preview`.
 
 ```sh
 python3 scripts/package.py build/cutefish-app-center
-sudo apt install "./cutefish-app-center_0.7.0_$(dpkg --print-architecture).deb"
+sudo apt install "./cutefish-app-center_0.8.0_$(dpkg --print-architecture).deb"
 sudo apt update
 ```
 
