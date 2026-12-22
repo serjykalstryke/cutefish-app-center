@@ -3967,7 +3967,7 @@ class AppCenter
 
     void refreshAfterTransaction()
     {
-        if (m_busy || !m_transactionRefreshPending)
+        if (m_busy || m_transactionProcess || !m_transactionRefreshPending)
             return;
 
         m_transactionRefreshPending = false;
