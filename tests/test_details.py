@@ -160,6 +160,80 @@ class DetailsTests(unittest.TestCase):
             self.assertFalse(b.visible_desktop(path))
         path.write_text('[Desktop Entry]\nType=Link\nName=Example\nURL=https://example.org\n')
         self.assertFalse(b.visible_desktop(path))
+    def test_desktop_launch_isolates_backend_communication(self):
+        import subprocess
+        from unittest.mock import patch
+
+        with patch.object(b.subprocess, "run") as run:
+            run.return_value.returncode = 0
+            b.launch_desktop("/fixture/application.desktop")
+
+        run.assert_called_once_with(
+            ["/usr/bin/gio", "launch", "/fixture/application.desktop"],
+            start_new_session=True,
+            stdin=subprocess.DEVNULL,
+            stdout=subprocess.DEVNULL,
+            stderr=subprocess.DEVNULL,
+            timeout=15,
+            check=False,
+        )
+
+    def test_desktop_launch_reports_failure(self):
+        import subprocess
+        from unittest.mock import patch
+
+        with patch.object(b.subprocess, "run") as run:
+            run.return_value.returncode = 1
+
+            with self.assertRaises(b.AppCenterError):
+                b.launch_desktop("/fixture/application.desktop")
+
+            run.side_effect = FileNotFoundError("gio")
+
+            with self.assertRaises(b.AppCenterError):
+                b.launch_desktop("/fixture/application.desktop")
+
+            run.side_effect = subprocess.TimeoutExpired("gio", 15)
+
+            with self.assertRaises(b.AppCenterError):
+                b.launch_desktop("/fixture/application.desktop")
+
+    def test_running_application_does_not_hold_backend_pipes(self):
+        import subprocess
+        import sys
+
+        path = self.root / "persistent.desktop"
+        path.write_text(chr(10).join([
+            "[Desktop Entry]",
+            "Type=Application",
+            "Name=Persistent Fixture",
+            "Exec=/usr/bin/sleep 8",
+            "",
+        ]))
+
+        code = (
+            "import runpy, sys; "
+            "backend = runpy.run_path(sys.argv[1]); "
+            "backend['launch_desktop'](sys.argv[2]); "
+            "print('launch complete', flush=True)"
+        )
+
+        backend = Path("backend/app_center_backend.py").resolve()
+
+        result = subprocess.run(
+            [sys.executable, "-c", code, str(backend), str(path)],
+            capture_output=True,
+            text=True,
+            timeout=4,
+            check=False,
+        )
+
+        self.assertEqual(
+            result.returncode, 0,
+            msg=f"STDOUT: {result.stdout}\nSTDERR: {result.stderr}",
+        )
+        self.assertEqual(result.stdout.strip(), "launch complete")
+
     def test_real_gio_launch_uses_the_registered_desktop_entry(self):
         try:
             from gi.repository import Gio

@@ -396,3 +396,22 @@ PackageKit and build-tool packages used by tests were downloaded and extracted i
 - The built amd64 package passed runtime linkage checks. The Debian, Flatpak
   and Snap transaction failure scenarios use fixtures. Integration with the
   upstream package build and arm64 validation remain open.
+
+## Snap permissions and application launching — December 22, 2026
+
+- Passed 225 Python tests across 12 suites and 11 native fixture
+  test runs using Debian 13 and Cutefish Toolkit.
+- Snap permission tests cover discovery, confinement restrictions,
+  connection and disconnection, stale state, ambiguous slots,
+  persistence, completion verification and authorization recovery.
+- A disposable Cutefish OS amd64 VM exercised Firefox permission
+  changes through the graphical desktop session.
+- Application launching isolates backend communication streams.
+  Regression tests verify that running applications do not retain
+  backend pipes and that launcher failures reach the caller.
+- The amd64 validation package was installed and exercised in the VM.
+- The general live catalog smoke test remains excluded because it
+  also timed out on the unchanged baseline.
+- Hardware-level permission enforcement remains unverified because
+  the VM provides partial Snap confinement. Arm64 validation of
+  these changes remains pending.

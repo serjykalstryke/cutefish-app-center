@@ -1,5 +1,13 @@
 # Changelog
 
+## Unreleased
+
+- Add permission management for installed, strictly confined Snap applications.
+- Verify permission changes through snapd and recover gracefully from authorization failures.
+- Keep catalog navigation responsive during individual Snap transactions and display measured task progress.
+- Fix application launching by isolating launched processes from backend communication streams.
+- Add backend and native regression coverage for permission management and application launching.
+
 ## 0.7.0 — 2026-11-24
 
 - Add opt-in daily or weekly checks for Debian, Flatpak and Snap while signed in to Cutefish. Installed shows when the last check ran and when results are incomplete.

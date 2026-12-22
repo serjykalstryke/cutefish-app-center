@@ -45,6 +45,26 @@ items = [
     application("example-editor", "Example Editor"),
 ]
 
+def permission_inventory():
+    connected = not (root / "camera.disabled").exists()
+
+    slot = dict(snap="snapd", slot="camera")
+
+    return dict(
+        manageable=True,
+        permissions=[
+            dict(
+                plug="camera",
+                interface="camera",
+                label="Camera",
+                connected=connected,
+                connections=[slot] if connected else [],
+                candidate_slots=[slot],
+            )
+        ],
+    )
+
+
 if operation == "discover":
     result = dict(items=[], warnings=[])
 
@@ -66,6 +86,39 @@ elif operation == "update_inventory":
 
 elif operation == "update_check_status":
     result = {}
+
+elif operation == "snap_permissions":
+    assert request["target"]["source"] == "snap"
+    assert request["target"]["id"] == "example-browser"
+
+    result = permission_inventory()
+
+elif operation == "set_snap_permission":
+    assert request["target"]["source"] == "snap"
+    assert request["target"]["id"] == "example-browser"
+    assert request["plug"] == "camera"
+
+    connected = permission_inventory()["permissions"][0]["connected"]
+
+    assert request["expected_connected"] == connected
+    assert type(request["enabled"]) is bool
+
+    (root / "permission-request.json").write_text(
+        json.dumps(request)
+    )
+
+    emit("progress", message="Changing permission", percent=None)
+
+    if (root / "permission-denied").exists():
+        emit("result", ok=False, error="Authorization denied.")
+        sys.exit(1)
+
+    if request["enabled"]:
+        (root / "camera.disabled").unlink(missing_ok=True)
+    else:
+        (root / "camera.disabled").touch()
+
+    result = permission_inventory()
 
 elif operation == "plan":
     assert request["target"]["source"] == "snap"

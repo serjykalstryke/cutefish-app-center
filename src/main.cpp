@@ -3688,6 +3688,198 @@ class AppCenter
         enlarge->onClicked = [this, current, shots, item] { screenshotDialog(shots[*current], str(item, "name")); };
     }
 
+    void openSnapPermissions(const J &item)
+    {
+        if (m_preview || m_busy || m_transactionProcess)
+            return;
+
+        request(
+            J::object({{"op", "snap_permissions"}, {"target", item}}),
+            [this, item](const J &result)
+            {
+                m_permissions = std::make_unique<ui::DialogWindow>(
+                    &m_window, str(item, "name") + " — Permissions", 540);
+
+                m_permissions->setCloseVisible(false);
+                m_permissions->window()->onCloseRequested = [this]
+                {
+                    if (!m_busy)
+                        m_permissions->close();
+                };
+
+                renderSnapPermissions(item, result);
+                m_permissions->show();
+            });
+    }
+
+    void renderSnapPermissions(
+        const J &item, const J &result,
+        const std::string &notice = "")
+    {
+        auto *content = m_permissions->setContent<ui::Column>();
+        content->setMargins(ui::Margins::all(20));
+        content->setSpacing(14);
+
+        label(content, "Application permissions", 20, 650, true);
+        label(content,
+              "Manage the system resources this Snap can access.",
+              13, 400, true);
+
+        if (!notice.empty())
+            label(content, notice, 13, 550, true);
+
+        const auto permissions = result["permissions"].toArray();
+
+        if (!result["manageable"].toBool())
+        {
+            auto note = str(result, "note");
+            label(content,
+                  note.empty() ? "Permission state is unavailable." : note,
+                  13, 400, true);
+        }
+        else if (permissions.empty())
+        {
+            label(content, "No manageable permissions were found.",
+                  13, 400, true);
+        }
+        else
+        {
+            auto *scroll = content->addChild<ui::ScrollView>();
+            size(scroll, -1, 330, true);
+
+            auto *rows = scroll->setContent<ui::Column>();
+            rows->setSpacing(8);
+
+            for (const auto &permission : permissions)
+            {
+                auto *card = rows->addChild<Panel>();
+                card->setMargins(ui::Margins::all(12));
+                card->setSpacing(5);
+                size(card, -1, -1, true);
+
+                const bool connected = permission["connected"].toBool();
+                const bool manageable =
+                    permission[connected ? "connections" : "candidate_slots"]
+                        .size() == 1;
+
+                auto *toggle = card->addChild<ui::Switch>(
+                    str(permission, "label"));
+
+                size(toggle, -1, 36, true);
+                toggle->setChecked(connected);
+                toggle->setEnabled(manageable && !m_transactionProcess);
+
+                label(card, str(permission, "interface"), 11, 400, true);
+
+                if (!manageable)
+                    label(card,
+                          "Requires explicit connection selection.",
+                          11, 400, true);
+
+                toggle->onToggled =
+                    [this, item, permission, connected](bool enabled)
+                    {
+                        if (enabled == connected)
+                            return;
+
+                        m_app.loop().post(
+                            [this, item, permission, enabled]
+                            {
+                                changeSnapPermission(
+                                    item, permission, enabled);
+                            });
+                    };
+            }
+        }
+
+        auto *buttons = content->addChild<ui::Row>();
+        size(buttons, -1, -1, true);
+        buttons->setSpacing(12);
+        buttons->addStretch();
+
+        auto *reload = buttons->addChild<ui::DialogButton>("Reload");
+        reload->onClicked = [this, item]
+        {
+            m_app.loop().post(
+                [this, item] { reloadSnapPermissions(item); });
+        };
+
+        auto *close = buttons->addChild<ui::DialogButton>("Close", true);
+        close->onClicked = [this]
+        {
+            if (!m_busy)
+                m_permissions->close();
+        };
+    }
+
+    void showPermissionProgress(const std::string &text)
+    {
+        auto *content = m_permissions->setContent<ui::Column>();
+        content->setMargins(ui::Margins::all(20));
+        content->setSpacing(14);
+
+        label(content, text, 16, 650, true);
+        label(content,
+              "Please wait. Authentication may be required.",
+              13, 400, true);
+
+        auto *bar = content->addChild<ui::ProgressBar>();
+        size(bar, -1, 6, true);
+        bar->setIndeterminate(true);
+    }
+
+    void reloadSnapPermissions(
+        const J &item, const std::string &notice = "")
+    {
+        if (m_busy)
+            return;
+
+        showPermissionProgress("Checking permissions");
+
+        request(
+            J::object({{"op", "snap_permissions"}, {"target", item}}),
+            [this, item, notice](const J &result)
+            {
+                renderSnapPermissions(item, result, notice);
+            },
+            false, {},
+            [this, item, notice](const std::string &error, bool)
+            {
+                renderSnapPermissions(
+                    item, J::object({{"manageable", false}}),
+                    notice.empty() ? error : notice + "\n" + error);
+            });
+    }
+
+    void changeSnapPermission(
+        const J &item, const J &permission, bool enabled)
+    {
+        if (m_busy || m_transactionProcess)
+            return;
+
+        showPermissionProgress(
+            std::string(enabled ? "Enabling " : "Disabling ") +
+            str(permission, "label"));
+
+        request(
+            J::object({
+                {"op", "set_snap_permission"},
+                {"target", item},
+                {"plug", str(permission, "plug")},
+                {"enabled", enabled},
+                {"expected_connected", permission["connected"].toBool()}
+            }),
+            [this, item](const J &result)
+            {
+                renderSnapPermissions(item, result, "Permission updated.");
+            },
+            true, {},
+            [this, item](const std::string &error, bool)
+            {
+                reloadSnapPermissions(item, error);
+            });
+    }
+
     void renderDetails(size_t index)
     {
         if (index >= m_variants.size())
@@ -3900,6 +4092,18 @@ class AppCenter
             if (item["protected"].toBool())
                 label(panel, str(item, "source") == "deb" ? "Protected system package" : "Protected system component",
                       12, 600, true);
+        }
+
+        if (str(item, "source") == "snap" && item["installed"].toBool())
+        {
+            auto *permissions =
+                panel->addChild<ui::Button>("Manage Permissions…");
+            size(permissions, -1, 36, true);
+            permissions->setEnabled(!m_preview && !m_transactionProcess);
+            permissions->onClicked = [this, item]
+            {
+                openSnapPermissions(item);
+            };
         }
 
         if (!item["details_loaded"].toBool() && !m_preview)
@@ -4225,6 +4429,7 @@ class AppCenter
     std::unique_ptr<UpdateOperation> m_updateOperation;
     std::unique_ptr<ui::ConfirmDialog> m_message;
     std::unique_ptr<ui::DialogWindow> m_review, m_imageViewer, m_history;
+    std::unique_ptr<ui::DialogWindow> m_permissions;
 };
 
 int main(int argc, char **argv)

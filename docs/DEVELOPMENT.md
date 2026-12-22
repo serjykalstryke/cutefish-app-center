@@ -54,7 +54,7 @@ If you installed the package above, APT has already installed its required
 runtime dependencies. Otherwise, install them before using the live backend.
 
 ```sh
-sudo apt install python3-gi packagekit libpackagekit-glib2-18 xdg-utils \
+sudo apt install python3-gi libglib2.0-bin packagekit libpackagekit-glib2-18 xdg-utils \
     squashfs-tools util-linux appstream gir1.2-appstream-1.0 \
     gir1.2-flatpak-1.0 apt-config-icons pkexec debian-archive-keyring ca-certificates
 sudo apt update
@@ -127,6 +127,9 @@ apps or changing the host’s software sources.
 ./build/cutefish-app-center-settings-smoke
 ./build/cutefish-app-center-sources-smoke
 ./build/cutefish-app-center-releases-smoke
+./build/cutefish-app-center-transaction-smoke
+./build/cutefish-app-center-transaction-smoke --fail
+./build/cutefish-app-center-permissions-smoke
 ```
 
 | Test | Coverage | Optional live mode |
@@ -139,6 +142,8 @@ apps or changing the host’s software sources.
 | `settings` | Saved choices, resets, file errors, and concurrent writes | — |
 | `sources` | Repository scope, provider setup, and channel reviews | — |
 | `releases` | Stable and beta catalogs, cancellation of Debian release changes | — |
+| `transaction` | Snap progress, navigation, mutation protection and failure recovery | — |
+| `permissions` | Snap permission changes, persistence and authorization recovery | — |
 
 ### Tests with the system catalog
 
