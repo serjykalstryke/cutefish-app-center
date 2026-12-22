@@ -2809,23 +2809,20 @@ class AppCenter
             if (!str(provider, "error").empty())
                 label(panel, str(provider, "error"), 12, 400, true);
 
-            if (!installed && (id == "flatpak" || id == "snap"))
+            if (id == "snap" && available)
             {
-                auto *setup = panel->addChild<ui::Button>("Install " + str(provider, "name") + " Support");
-                size(setup, 220, 36);
-                setup->onClicked = [this, id]
-                {
-                    prepare(J::object({{"source", "deb"},
-                                       {"id", id == "snap" ? "snapd" : "flatpak"},
-                                       {"name", id == "snap" ? "Snap support" : "Flatpak support"}}),
-                            "install");
-                };
-            }
-            else if (id == "snap" && !available)
-            {
-                auto *start = panel->addChild<ui::Button>("Start Snap Support");
-                size(start, 220, 36);
-                start->onClicked = [this] { prepareSource(J::object({{"source", "snap"}, {"id", "snap"}}), "start"); };
+                const auto version = str(provider, "version");
+                const auto confinement = str(provider, "confinement");
+
+                if (!version.empty())
+                    label(panel, "Snap version: " + version, 12, 400, true);
+
+                if (confinement == "partial")
+                    label(panel,
+                          "Security notice: Snap confinement is partially "
+                          "supported on this system. Some application "
+                          "security restrictions may not be enforced.",
+                          12, 400, true);
             }
 
             if (id == "deb")
@@ -2846,10 +2843,6 @@ class AppCenter
                       "stops updates from that source.",
                       12, 400, true);
 
-                      auto *add = panel->addChild<ui::Button>("Add Flatpak Source…");
-                size(add, 220, 36);
-                add->setEnabled(available);
-                add->onClicked = [this] { addFlatpakDialog(); };
             }
 
             if (id == "snap")
@@ -2858,6 +2851,33 @@ class AppCenter
                       "channel on an app’s detail card. Snapd also refreshes "
                       "installed snaps automatically.",
                       12, 400, true);
+
+            if (!installed && (id == "flatpak" || id == "snap"))
+            {
+                auto *setup = panel->addChild<ui::Button>("Install " + str(provider, "name") + " Support");
+                size(setup, 220, 36);
+                setup->onClicked = [this, id]
+                {
+                    prepare(J::object({{"source", "deb"},
+                                       {"id", id == "snap" ? "snapd" : "flatpak"},
+                                       {"name", id == "snap" ? "Snap support" : "Flatpak support"}}),
+                            "install");
+                };
+            }
+            else if (id == "snap" && !available)
+            {
+                auto *start = panel->addChild<ui::Button>("Start Snap Support");
+                size(start, 220, 36);
+                start->onClicked = [this] { prepareSource(J::object({{"source", "snap"}, {"id", "snap"}}), "start"); };
+            }
+
+            if (id == "flatpak" && installed)
+            {
+                auto *add = panel->addChild<ui::Button>("Add Flatpak Source…");
+                size(add, 220, 36);
+                add->setEnabled(available);
+                add->onClicked = [this] { addFlatpakDialog(); };
+            }
 
             if (id == "appimage")
                 label(panel,
@@ -4356,10 +4376,14 @@ class AppCenter
                                     text += "\n" + warning;
 
                                 m_status->setText(text);
-                                message("Software changes complete", text);
+                                message(result["setup_pending"].toBool()
+                                            ? "Snap setup incomplete"
+                                            : "Software changes complete",
+                                        text);
                                 m_restartRequired = m_restartRequired || result["restart"].toBool();
                                 m_libraryLoaded = false;
                                 m_updatesLoaded = false;
+                                m_sourcesLoaded = false;
                                 m_variants.clear();
                                 detailEmpty();
                                 refresh();

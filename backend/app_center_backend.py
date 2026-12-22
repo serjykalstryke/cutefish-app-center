@@ -858,8 +858,8 @@ class SnapHTTP(http.client.HTTPConnection):
         self.sock.settimeout(self.timeout)
         self.sock.connect("/run/snapd.socket")
 
-def snap_api(path, body=None):
-    conn = SnapHTTP("localhost", timeout=120)
+def snap_api(path, body=None, *, timeout=120):
+    conn = SnapHTTP("localhost", timeout=timeout)
 
     try:
         headers = {"X-Allow-Interaction": "true"}
@@ -1409,6 +1409,14 @@ def plan(target, action):
             note = "Local Debian packages can run installation scripts with administrator access. Only install files from a publisher you trust. Dependencies will be resolved by the system package service."
         else:
             note = "The system package service will request administrator authorization if needed."
+
+        if action == "install" and target["id"] == "snapd":
+            note += (
+                "\nAfter installation, App Center will start Snap "
+                "services and verify initialization. Additional "
+                "administrator authorization may be required."
+            )
+
     elif source == "flatpak":
         ref = flatpak_ref(target)
 
@@ -2062,6 +2070,23 @@ def apply_software_plan(current, restarts, before_update=None):
 
         if action == 'update':
             verify_debian_updates(args[1])
+
+        elif action == 'install' and target['id'] == 'snapd':
+            try:
+                initialize_snap_support()
+            except Exception as error:
+                restart, notice = restart_notice(restarts)
+                return {
+                    "message": (
+                        "Snap support was installed, but initialization "
+                        "could not be completed. Open Software Sources "
+                        "to retry setup. " + str(error)
+                        + (' ' + notice if notice else '')
+                    ),
+                    "restart": restart,
+                    "setup_pending": True,
+                }
+
     elif source == "flatpak":
         if action == 'update':
             group = current['flatpak_group']
@@ -2213,7 +2238,7 @@ def management_sources():
     result = ['deb']
     if shutil.which('flatpak'):
         result.append('flatpak')
-    if shutil.which('snap') or Path('/run/snapd.socket').exists():
+    if shutil.which('snap'):
         result.append('snap')
     return result
 
@@ -3861,6 +3886,30 @@ def apply_debian_release(approved):
         return dict(message=data['message'])
 
 
+def snap_provider_readiness():
+    """Verify local Snap API availability and seed completion."""
+    info = snap_api('/v2/system-info', timeout=5)['result']
+
+    try:
+        seeded = subprocess.run(
+            ['systemctl', 'is-active', '--quiet',
+             'snapd.seeded.service'],
+            capture_output=True,
+            timeout=5,
+        )
+    except (OSError, subprocess.TimeoutExpired) as error:
+        raise AppCenterError(
+            "Could not verify Snap initialization."
+        ) from error
+
+    if seeded.returncode != 0:
+        raise AppCenterError(
+            "Snap initialization has not completed."
+        )
+
+    return info
+
+
 def software_sources():
     providers, repositories = [], []
     try:
@@ -3883,11 +3932,23 @@ def software_sources():
 
     snap = bool(shutil.which('snap'))
 
-    try:
-        info = snap_api('/v2/system-info')['result']
-        providers.append(dict(id='snap', name='Snap', installed=True, available=True, version=info.get('version', '')))
-    except AppCenterError as error:
-        providers.append(dict(id='snap', name='Snap', installed=snap, available=False, error=display_source(error)))
+    provider = dict(
+        id='snap', name='Snap',
+        installed=snap, available=False,
+    )
+
+    if snap:
+        try:
+            info = snap_provider_readiness()
+            provider.update(
+                available=True,
+                version=info.get('version', ''),
+                confinement=info.get('confinement', 'unknown'),
+            )
+        except AppCenterError as error:
+            provider['error'] = display_source(error)
+
+    providers.append(provider)
 
     providers.append(dict(id='appimage', name='AppImage', installed=True, available=True))
     release = debian_release_system().status()
@@ -4007,9 +4068,9 @@ def plan_source(target, action):
     elif ident == 'snap' and action == 'start':
         provider = next(p for p in software_sources()['providers'] if p['id'] == 'snap')
         if not provider['installed'] or provider['available']:
-            raise AppCenterError('Snap support must be installed and its service stopped before it can be started here.')
+            raise AppCenterError('Snap support must be installed and require initialization before setup can be retried.')
 
-        result.update(before=provider, title='Start Snap support', note='Start the system snapd socket. The system will request administrator authorization if required.')
+        result.update(before=provider, title='Start Snap support', note='Start Snap services and verify initialization. The system will request administrator authorization if required.')
     else:
         raise AppCenterError('Unsupported software source operation.')
 
@@ -4018,6 +4079,47 @@ def plan_source(target, action):
 
     result['fingerprint'] = source_fingerprint(result)
     return result
+
+
+def initialize_snap_support():
+    """Start Snap support and verify local service initialization."""
+    progress("Starting Snap services")
+
+    from gi.repository import Gio, GLib
+
+    bus = Gio.bus_get_sync(Gio.BusType.SYSTEM, None)
+    for unit in ('snapd.socket', 'snapd.seeded.service'):
+        bus.call_sync(
+            'org.freedesktop.systemd1',
+            '/org/freedesktop/systemd1',
+            'org.freedesktop.systemd1.Manager',
+            'StartUnit',
+            GLib.Variant('(ss)', (unit, 'replace')),
+            None,
+            Gio.DBusCallFlags.ALLOW_INTERACTIVE_AUTHORIZATION,
+            120000,
+            None,
+        )
+
+    progress("Waiting for Snap services")
+
+    deadline = time.monotonic() + 120
+
+    while time.monotonic() < deadline:
+        try:
+            info = snap_provider_readiness()
+            progress("Snap services initialized", 100)
+            return info
+
+        except AppCenterError:
+            pass
+
+        time.sleep(1)
+
+    raise AppCenterError(
+        "Snap support is installed, but initialization could not "
+        "be confirmed. Reload Software Sources and try again."
+    )
 
 
 def apply_source(approved):
@@ -4059,20 +4161,7 @@ def apply_source(approved):
                     action == 'add' and (not record['verified'] or record['url'] != remote.get_url())):
                 raise AppCenterError('Flatpak did not apply the source change. Reload Software Sources.')
         else:
-            from gi.repository import Gio, GLib
-            bus = Gio.bus_get_sync(Gio.BusType.SYSTEM, None)
-            bus.call_sync('org.freedesktop.systemd1', '/org/freedesktop/systemd1', 'org.freedesktop.systemd1.Manager',
-                          'StartUnit', GLib.Variant('(ss)', ('snapd.socket', 'replace')), None,
-                          Gio.DBusCallFlags.ALLOW_INTERACTIVE_AUTHORIZATION, 120000, None)
-
-            for _ in range(40):
-                try:
-                    snap_api('/v2/system-info')
-                    break
-                except AppCenterError:
-                    time.sleep(.25)
-            else:
-                raise AppCenterError('The Snap service did not become available. Check its system service status.')
+            initialize_snap_support()
 
         return dict(message='Software source changes completed.')
 

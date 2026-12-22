@@ -415,3 +415,24 @@ PackageKit and build-tool packages used by tests were downloaded and extracted i
 - Hardware-level permission enforcement remains unverified because
   the VM provides partial Snap confinement. Arm64 validation of
   these changes remains pending.
+
+## Snap provider setup and recovery — December 22, 2026
+
+- A disposable Cutefish OS amd64 VM exercised installation of
+  missing Snap support through the graphical App Center.
+- Automatic initialization successfully established local Snap
+  API availability and completed initial seeding.
+- Stale socket files remaining after package removal no longer
+  cause Snap to be incorrectly reported as installed.
+- Graphical recovery restored deliberately stopped Snap services
+  without reinstalling the package or rebooting the system.
+- Provider readiness persisted across App Center restarts.
+- Live Snap Store connectivity was verified following recovery.
+- Regression tests cover service activation, initialization retries,
+  timeouts, stale sockets and incomplete initialization.
+- Flatpak and Snap provider actions use consistent placement
+  and dimensions.
+- Partial confinement remains disclosed without modifying system
+  security policy. Hardware-level confinement enforcement,
+  live authorization-denial recovery and arm64 validation
+  remain outstanding.

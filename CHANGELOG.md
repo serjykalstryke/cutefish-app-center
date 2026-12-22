@@ -2,6 +2,13 @@
 
 ## Unreleased
 
+- Automatically initialize Snap services after installing Snap support.
+- Allow recovery of installed but unavailable Snap support without reinstallation.
+- Distinguish installed providers from stale service sockets.
+- Display Snap version and partial confinement warnings.
+- Standardize Flatpak and Snap provider action placement.
+- Add regression coverage for provider initialization and recovery.
+
 - Add permission management for installed, strictly confined Snap applications.
 - Verify permission changes through snapd and recover gracefully from authorization failures.
 - Keep catalog navigation responsive during individual Snap transactions and display measured task progress.
