@@ -186,6 +186,77 @@ class BackendTests(unittest.TestCase):
         body=next(body for _,body in calls if body)
         self.assertTrue(body['classic'])
         self.assertEqual(body['channel'],'latest/stable')
+    def test_snap_transaction_reports_measured_progress(self):
+        changes = [
+            {"result": {
+                "ready": False,
+                "summary": "Installing Test",
+                "tasks": [{
+                    "status": "Doing",
+                    "kind": "download-snap",
+                    "summary": "Downloading Test",
+                    "progress": {"done": 25, "total": 100}
+                }]
+            }},
+            {"result": {
+                "ready": False,
+                "tasks": [{
+                    "status": "Doing",
+                    "summary": "Configuring Test"
+                }]
+            }},
+            {"result": {"ready": True, "status": "Done"}}
+        ]
+
+        with patch.object(b, 'snap_api', side_effect=changes) as api, \
+             patch.object(b.time, 'sleep'), \
+             patch.object(b, 'progress') as report:
+            b.wait_snap_update({"type": "async", "change": "42"})
+
+        self.assertEqual(api.call_count, 3)
+        report.assert_any_call("Snap: Downloading Test", 25.0)
+        report.assert_any_call("Snap: Configuring Test", None)
+
+    def test_snap_transaction_failure_is_reported(self):
+        change = {"result": {
+            "ready": True,
+            "status": "Error",
+            "err": "Installation failed"
+        }}
+
+        with patch.object(b, 'snap_api', return_value=change):
+            with self.assertRaisesRegex(b.AppCenterError, "Installation failed"):
+                b.wait_snap_update({"type": "async", "change": "42"})
+
+    def test_snap_transaction_rejects_invalid_change_identifier(self):
+        with patch.object(b, 'snap_api') as api:
+            with self.assertRaises(b.AppCenterError):
+                b.wait_snap_update({"type": "async", "change": "../invalid"})
+            api.assert_not_called()
+
+    def test_individual_snap_install_uses_shared_progress_handler(self):
+        current = {
+            "action": "install",
+            "target": {
+                "source": "snap",
+                "id": "test",
+                "requested_channel": "latest/stable",
+                "offered_revision": "42"
+            }
+        }
+
+        reply = {"type": "async", "change": "12"}
+        installed = {"result": {
+            "tracking-channel": "latest/stable",
+            "revision": "42"
+        }}
+
+        with patch.object(b, 'snap_api', side_effect=[reply, installed]), \
+             patch.object(b, 'wait_snap_update') as wait:
+            b.apply_software_plan(current, [])
+
+        wait.assert_called_once_with(reply)
+
     def test_no_automatic_appimage_updater(self):
         with self.assertRaisesRegex(b.AppCenterError,'publisher'):
             b.plan({'source':'appimage','id':'a'*64},'update')

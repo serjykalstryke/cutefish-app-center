@@ -1933,20 +1933,7 @@ def apply_software_plan(current, restarts, before_update=None):
 
         reply = snap_api("/v2/snaps/" + urllib.parse.quote(target["id"], safe=""), body)
 
-        if reply.get("type") == "async":
-            change_id = str(reply["change"])
-            if not change_id.isdigit():
-                raise AppCenterError("Invalid change identifier from snapd.")
-
-            while True:
-                change = snap_api("/v2/changes/" + change_id)["result"]
-                tasks = change.get("tasks", [])
-                progress(change.get("summary", "Working with Snap…"))
-                if change.get("ready"):
-                    if change.get("err") or change.get("status") != "Done":
-                        raise AppCenterError(change.get("err", "Snap transaction did not complete."))
-                    break
-                time.sleep(0.7)
+        wait_snap_update(reply)
 
         if action in ('install', 'switch-channel'):
             installed = snap_api('/v2/snaps/' + urllib.parse.quote(target['id'], safe=''))['result']
@@ -2593,17 +2580,17 @@ def wait_snap_update(reply, report=None):
 
     change_id = str(reply.get('change', ''))
     if not change_id.isdigit():
-        raise AppCenterError('Invalid Snap update response.')
+        raise AppCenterError('Invalid Snap change identifier.')
 
     while True:
         change = snap_api('/v2/changes/' + change_id)['result']
         if change.get('ready'):
             if change.get('err') or change.get('status') != 'Done':
-                raise AppCenterError(change.get('err') or 'Snap updates did not complete.')
+                raise AppCenterError(change.get('err') or 'Snap transaction did not complete.')
             return
 
         task = next((task for task in change.get('tasks', []) if task.get('status') == 'Doing'), {})
-        text = task.get('summary') or change.get('summary', 'Updating software…')
+        text = task.get('summary') or change.get('summary', 'Working with Snap…')
         counts = task.get('progress') or {}
         done, total = counts.get('done'), counts.get('total')
         percent = 100 * done / total if isinstance(done, int) and isinstance(total, int) and 0 <= done <= total and total > 1 else None
