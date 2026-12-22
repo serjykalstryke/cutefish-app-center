@@ -39,6 +39,11 @@ option(APP_CENTER_BUILD_NATIVE_TEST "Build the native headless integration test"
 
 if(APP_CENTER_BUILD_NATIVE_TEST)
 
+    add_executable(cutefish-app-center-permissions-smoke tests/native_permissions.cpp)
+    target_compile_features(cutefish-app-center-permissions-smoke PRIVATE cxx_std_20)
+    target_compile_options(cutefish-app-center-permissions-smoke PRIVATE -UNDEBUG)
+    target_link_libraries(cutefish-app-center-permissions-smoke PRIVATE Cutefish::Toolkit Cutefish::ToolkitBase)
+
     add_executable(cutefish-app-center-transaction-smoke tests/native_transaction.cpp)
     target_compile_features(cutefish-app-center-transaction-smoke PRIVATE cxx_std_20)
     target_compile_options(cutefish-app-center-transaction-smoke PRIVATE -UNDEBUG)

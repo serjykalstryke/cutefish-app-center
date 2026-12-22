@@ -883,6 +883,157 @@ def snap_api(path, body=None):
     finally:
         conn.close()
 
+SNAP_PERMISSION_LABELS = {
+    "camera": "Camera",
+    "audio-record": "Microphone",
+    "audio-playback": "Audio playback",
+    "home": "Home directory",
+    "removable-media": "External storage",
+    "network": "Network access",
+    "network-observe": "Network information",
+    "password-manager-service": "Password manager",
+    "u2f-devices": "Security keys",
+    "pcscd": "Smart cards",
+    "location-observe": "Location",
+    "contacts-service": "Contacts",
+    "calendar-service": "Calendar",
+    "joystick": "Game controllers",
+    "raw-usb": "USB devices",
+}
+
+
+def snap_permissions(target):
+    """Discover user-manageable interfaces for an installed Snap."""
+    validate_target(target)
+
+    if target["source"] != "snap":
+        raise AppCenterError("Snap permissions require a Snap application.")
+
+    identifier = target["id"]
+    installed = snap_api(
+        "/v2/snaps/" + urllib.parse.quote(identifier, safe="")
+    )["result"]
+
+    confinement = installed.get("confinement", "unknown")
+
+    if confinement != "strict" or installed.get("devmode"):
+        return {
+            "permissions": [],
+            "manageable": False,
+            "note": "This Snap does not use strict confinement.",
+        }
+
+    inventory = snap_api("/v2/connections?select=all")["result"]
+    permissions = []
+
+    for plug in inventory.get("plugs", []):
+        if plug.get("snap") != identifier:
+            continue
+
+        interface = plug.get("interface")
+
+        if interface not in SNAP_PERMISSION_LABELS:
+            continue
+
+        connections = [
+            {"snap": connection["snap"], "slot": connection["slot"]}
+            for connection in plug.get("connections", [])
+        ]
+
+        slots = [
+            {"snap": slot["snap"], "slot": slot["slot"]}
+            for slot in inventory.get("slots", [])
+            if slot.get("interface") == interface
+            and slot.get("snap") != identifier
+        ]
+
+        permissions.append({
+            "plug": plug["plug"],
+            "interface": interface,
+            "label": SNAP_PERMISSION_LABELS[interface],
+            "connected": bool(connections),
+            "connections": connections,
+            "candidate_slots": slots,
+        })
+
+    permissions.sort(key=lambda permission: (
+        permission["label"].casefold(),
+        permission["plug"],
+    ))
+
+    return {
+        "permissions": permissions,
+        "manageable": True,
+    }
+
+
+def set_snap_permission(target, plug, enabled, expected_connected):
+    """Change a reviewed Snap interface connection."""
+    if type(enabled) is not bool or type(expected_connected) is not bool:
+        raise AppCenterError("Invalid permission state.")
+
+    with mutation_lock():
+        inventory = snap_permissions(target)
+
+        if not inventory["manageable"]:
+            raise AppCenterError("This Snap does not support permission management.")
+
+        permission = next(
+            (entry for entry in inventory["permissions"]
+             if entry["plug"] == plug),
+            None,
+        )
+
+        if permission is None:
+            raise AppCenterError("Unknown or unsupported Snap permission.")
+
+        if permission["connected"] != expected_connected:
+            raise AppCenterError("Permission state changed. Reload and try again.")
+
+        if permission["connected"] == enabled:
+            return inventory
+
+        slots = (
+            permission["candidate_slots"]
+            if enabled else permission["connections"]
+        )
+
+        if len(slots) != 1:
+            raise AppCenterError(
+                "This permission requires an explicit slot selection."
+            )
+
+        slot = slots[0]
+
+        progress(
+            ("Enabling " if enabled else "Disabling ")
+            + permission["label"]
+        )
+
+        reply = snap_api("/v2/interfaces", {
+            "action": "connect" if enabled else "disconnect",
+            "plugs": [{"snap": target["id"], "plug": plug}],
+            "slots": [slot],
+        })
+
+        wait_snap_update(reply)
+
+        updated = snap_permissions(target)
+
+        current = next(
+            (entry for entry in updated["permissions"]
+             if entry["plug"] == plug),
+            None,
+        )
+
+        if current is None or current["connected"] != enabled:
+            raise AppCenterError(
+                "Snap did not reach the requested permission state."
+            )
+
+        return updated
+
+
 def snap_channel(value):
     if not isinstance(value, str) or len(value) > 150:
         raise AppCenterError('Invalid Snap channel.')
@@ -3282,11 +3433,26 @@ def launch_spec(target):
 
 
 def launch_desktop(path):
-    from gi.repository import Gio
-    entry = Gio.DesktopAppInfo.new_from_filename(path)
+    """Launch a desktop entry independently of backend communication."""
+    try:
+        result = subprocess.run(
+            ['/usr/bin/gio', 'launch', path],
+            start_new_session=True,
+            stdin=subprocess.DEVNULL,
+            stdout=subprocess.DEVNULL,
+            stderr=subprocess.DEVNULL,
+            timeout=15,
+            check=False,
+        )
+    except (OSError, subprocess.TimeoutExpired) as error:
+        raise AppCenterError(
+            'The application launcher could not be started.'
+        ) from error
 
-    if entry is None or not entry.launch([], None):
-        raise AppCenterError('The application launcher could not be started.')
+    if result.returncode != 0:
+        raise AppCenterError(
+            'The application launcher could not be started.'
+        )
 
 
 def launch_installed(target):
@@ -3943,6 +4109,13 @@ def dispatch(request):
         if request.get('refresh'):
             return check_for_updates()
         return management_inventory(request, updates=True)
+    if op == "set_snap_permission":
+        return set_snap_permission(
+            request["target"], request["plug"],
+            request["enabled"], request["expected_connected"],
+        )
+    if op == "snap_permissions":
+        return snap_permissions(request["target"])
     if op == "details":
         return app_details(request["target"])
     if op == "launch":

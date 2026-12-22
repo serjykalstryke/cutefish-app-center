@@ -60,6 +60,8 @@ in **Settings → Software Sources**.
 
 - **Installed** shows each installation separately. **Update All** reviews
   updates across sources, including system packages and runtimes hidden by filters.
+- **Manage Permissions** lets you review and change supported permissions for
+  installed, strictly confined Snap applications.
 - **Install from File** accepts local `.deb` packages and AppImages. AppImage
   downloads and updates are manual.
 - **Background update checks** can run daily or weekly while you’re signed in.

@@ -172,6 +172,196 @@ class BackendTests(unittest.TestCase):
             def transaction(self,*a):return ([{'info':'remove','id':'libc6;1;amd64;installed','summary':'libc'}],[])
         with patch.object(b,'PackageKit',FakePK),patch.object(b,'dpkg_installed',return_value=[{'id':'libc6:amd64','protected':True}]):
             with self.assertRaisesRegex(b.AppCenterError,'protected'): b.plan({'source':'deb','id':'test'},'install')
+    def test_snap_permission_discovery(self):
+        target = {"source": "snap", "id": "firefox"}
+        inventory = {
+            "plugs": [
+                {
+                    "snap": "firefox",
+                    "plug": "camera",
+                    "interface": "camera",
+                    "connections": [
+                        {"snap": "snapd", "slot": "camera"}
+                    ],
+                },
+                {
+                    "snap": "firefox",
+                    "plug": "audio-record",
+                    "interface": "audio-record",
+                    "connections": [],
+                },
+                {
+                    "snap": "firefox",
+                    "plug": "wayland",
+                    "interface": "wayland",
+                    "connections": [],
+                },
+            ],
+            "slots": [
+                {
+                    "snap": "snapd",
+                    "slot": "camera",
+                    "interface": "camera",
+                },
+                {
+                    "snap": "snapd",
+                    "slot": "audio-record",
+                    "interface": "audio-record",
+                },
+            ],
+        }
+
+        with patch.object(b, "snap_api", side_effect=[
+            {"result": {"confinement": "strict"}},
+            {"result": inventory},
+        ]):
+            result = b.snap_permissions(target)
+
+        self.assertTrue(result["manageable"])
+        permissions = {
+            entry["plug"]: entry
+            for entry in result["permissions"]
+        }
+
+        self.assertEqual(set(permissions), {"camera", "audio-record"})
+        self.assertTrue(permissions["camera"]["connected"])
+        self.assertFalse(permissions["audio-record"]["connected"])
+        self.assertEqual(
+            permissions["audio-record"]["candidate_slots"],
+            [{"snap": "snapd", "slot": "audio-record"}],
+        )
+
+    def test_snap_permissions_reject_unconfined_apps(self):
+        for confinement in ("classic", "devmode", "unknown"):
+            with self.subTest(confinement=confinement):
+                with patch.object(b, "snap_api", return_value={
+                    "result": {"confinement": confinement}
+                }):
+                    result = b.snap_permissions({
+                        "source": "snap", "id": "firefox"
+                    })
+
+                self.assertFalse(result["manageable"])
+                self.assertEqual(result["permissions"], [])
+
+    def test_snap_permission_connect_and_disconnect(self):
+        target = {"source": "snap", "id": "firefox"}
+        slot = {"snap": "snapd", "slot": "camera"}
+
+        def inventory(connected):
+            return {
+                "manageable": True,
+                "permissions": [{
+                    "plug": "camera",
+                    "label": "Camera",
+                    "connected": connected,
+                    "connections": [slot] if connected else [],
+                    "candidate_slots": [slot],
+                }],
+            }
+
+        for enabled in (True, False):
+            with self.subTest(enabled=enabled):
+                with patch.object(
+                    b, "snap_permissions",
+                    side_effect=[
+                        inventory(not enabled),
+                        inventory(enabled),
+                    ],
+                ), patch.object(
+                    b, "snap_api", return_value={
+                        "type": "async", "change": "42"
+                    },
+                ) as api, patch.object(
+                    b, "wait_snap_update"
+                ) as wait, patch.object(b, "progress"):
+                    result = b.set_snap_permission(
+                        target, "camera", enabled, not enabled
+                    )
+
+                api.assert_called_once_with("/v2/interfaces", {
+                    "action": "connect" if enabled else "disconnect",
+                    "plugs": [{"snap": "firefox", "plug": "camera"}],
+                    "slots": [slot],
+                })
+                wait.assert_called_once_with({
+                    "type": "async", "change": "42"
+                })
+                self.assertEqual(
+                    result["permissions"][0]["connected"], enabled
+                )
+
+    def test_snap_permission_rejects_stale_state(self):
+        inventory = {
+            "manageable": True,
+            "permissions": [{
+                "plug": "camera",
+                "connected": True,
+            }],
+        }
+
+        with patch.object(
+            b, "snap_permissions", return_value=inventory
+        ), patch.object(b, "snap_api") as api:
+            with self.assertRaises(b.AppCenterError):
+                b.set_snap_permission(
+                    {"source": "snap", "id": "firefox"},
+                    "camera", True, False,
+                )
+
+        api.assert_not_called()
+
+    def test_snap_permission_rejects_ambiguous_slots(self):
+        inventory = {
+            "manageable": True,
+            "permissions": [{
+                "plug": "camera",
+                "connected": False,
+                "connections": [],
+                "candidate_slots": [
+                    {"snap": "snapd", "slot": "camera"},
+                    {"snap": "provider", "slot": "camera"},
+                ],
+            }],
+        }
+
+        with patch.object(
+            b, "snap_permissions", return_value=inventory
+        ), patch.object(b, "snap_api") as api:
+            with self.assertRaises(b.AppCenterError):
+                b.set_snap_permission(
+                    {"source": "snap", "id": "firefox"},
+                    "camera", True, False,
+                )
+
+        api.assert_not_called()
+
+    def test_snap_permission_verifies_completion(self):
+        inventory = {
+            "manageable": True,
+            "permissions": [{
+                "plug": "camera",
+                "label": "Camera",
+                "connected": False,
+                "connections": [],
+                "candidate_slots": [
+                    {"snap": "snapd", "slot": "camera"}
+                ],
+            }],
+        }
+
+        with patch.object(
+            b, "snap_permissions", return_value=inventory
+        ), patch.object(
+            b, "snap_api", return_value={"type": "sync"}
+        ), patch.object(b, "progress"):
+            with self.assertRaises(b.AppCenterError):
+                b.set_snap_permission(
+                    {"source": "snap", "id": "firefox"},
+                    "camera", True, False,
+                )
+
+
     def test_classic_snap_is_explicit_in_review_and_request(self):
         calls=[]
         def api(path,body=None):

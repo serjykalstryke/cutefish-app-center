@@ -95,6 +95,33 @@ Debian reviews show the changes PackageKit proposes. Flatpak updates include
 required runtime changes, but Flatpak installs and removals may omit dependencies
 from the preview. Snap resolves supporting components when the operation starts.
 
+### Manage Snap permissions
+
+Open an installed Snap application's details page and select
+**Manage Permissions…** to review its supported permissions.
+
+Use the switches to enable or disable access to resources such as
+the camera, microphone, home directory, and external storage.
+Approve any administrator authorization requested by the desktop.
+
+App Center verifies each change with snapd before displaying the
+updated state. Select **Reload** to retrieve the current permissions.
+
+Permission management is available for strictly confined Snaps.
+System integration interfaces are excluded from the controls.
+Permissions requiring an explicit choice between multiple interface
+slots cannot currently be changed through this dialog.
+
+### Snap transaction progress
+
+Individual Snap installations, updates, and removals display progress
+while allowing continued catalog navigation. Progress reflects the
+active snapd task when measurable information is available.
+
+Other software modifications remain unavailable until the active
+transaction finishes. Installed software information is refreshed
+after completion.
+
 ### Schedule checks
 
 In **Settings → Preferences → Background update checks**, choose **Daily**
