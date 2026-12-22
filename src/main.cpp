@@ -3708,13 +3708,17 @@ class AppCenter
         enlarge->onClicked = [this, current, shots, item] { screenshotDialog(shots[*current], str(item, "name")); };
     }
 
-    void openSnapPermissions(const J &item)
+    void openPermissions(const J &item)
     {
         if (m_preview || m_busy || m_transactionProcess)
             return;
 
         request(
-            J::object({{"op", "snap_permissions"}, {"target", item}}),
+            J::object({
+                {"op", str(item, "source") == "flatpak"
+                           ? "flatpak_permissions" : "snap_permissions"},
+                {"target", item}
+            }),
             [this, item](const J &result)
             {
                 m_permissions = std::make_unique<ui::DialogWindow>(
@@ -3727,12 +3731,12 @@ class AppCenter
                         m_permissions->close();
                 };
 
-                renderSnapPermissions(item, result);
+                renderPermissions(item, result);
                 m_permissions->show();
             });
     }
 
-    void renderSnapPermissions(
+    void renderPermissions(
         const J &item, const J &result,
         const std::string &notice = "")
     {
@@ -3741,9 +3745,16 @@ class AppCenter
         content->setSpacing(14);
 
         label(content, "Application permissions", 20, 650, true);
+        const bool flatpak = str(item, "source") == "flatpak";
+
         label(content,
-              "Manage the system resources this Snap can access.",
+              flatpak
+                  ? "Manage static sandbox permissions for your account."
+                  : "Manage the system resources this Snap can access.",
               13, 400, true);
+
+        if (flatpak && result["manageable"].toBool())
+            label(content, str(result, "note"), 12, 400, true);
 
         if (!notice.empty())
             label(content, notice, 13, 550, true);
@@ -3776,6 +3787,12 @@ class AppCenter
                 card->setMargins(ui::Margins::all(12));
                 card->setSpacing(5);
                 size(card, -1, -1, true);
+
+                if (flatpak)
+                {
+                    renderFlatpakPermission(card, item, permission);
+                    continue;
+                }
 
                 const bool connected = permission["connected"].toBool();
                 const bool manageable =
@@ -3817,11 +3834,28 @@ class AppCenter
         buttons->setSpacing(12);
         buttons->addStretch();
 
+        if (flatpak && result["has_overrides"].toBool())
+        {
+            auto *reset =
+                buttons->addChild<ui::DialogButton>("Reset Overrides");
+
+            reset->setEnabled(!m_transactionProcess);
+
+            reset->onClicked = [this, item, result]
+            {
+                m_app.loop().post(
+                    [this, item, result]
+                    {
+                        confirmFlatpakPermissionReset(item, result);
+                    });
+            };
+        }
+
         auto *reload = buttons->addChild<ui::DialogButton>("Reload");
         reload->onClicked = [this, item]
         {
             m_app.loop().post(
-                [this, item] { reloadSnapPermissions(item); });
+                [this, item] { reloadPermissions(item); });
         };
 
         auto *close = buttons->addChild<ui::DialogButton>("Close", true);
@@ -3830,6 +3864,224 @@ class AppCenter
             if (!m_busy)
                 m_permissions->close();
         };
+    }
+
+    void confirmFlatpakPermissionReset(
+        const J &item, const J &result)
+    {
+        if (m_busy || m_transactionProcess)
+            return;
+
+        auto *content = m_permissions->setContent<ui::Column>();
+        content->setMargins(ui::Margins::all(20));
+        content->setSpacing(14);
+
+        label(content, "Reset permission overrides?", 20, 650, true);
+
+        label(content,
+              "This removes all application-specific Flatpak overrides "
+              "for your account, including changes made outside App Center.",
+              13, 400, true);
+
+        label(content,
+              "System and global overrides, application data, and portal "
+              "permissions will not be removed. Restart the application "
+              "after resetting.",
+              13, 400, true);
+
+        auto *buttons = content->addChild<ui::Row>();
+        buttons->setSpacing(12);
+        size(buttons, -1, -1, true);
+        buttons->addStretch();
+
+        auto *cancel = buttons->addChild<ui::DialogButton>("Cancel");
+
+        cancel->onClicked = [this, item, result]
+        {
+            m_app.loop().post(
+                [this, item, result]
+                {
+                    renderPermissions(item, result);
+                });
+        };
+
+        auto *reset =
+            buttons->addChild<ui::DialogButton>("Reset Overrides", true);
+
+        reset->onClicked = [this, item]
+        {
+            m_app.loop().post(
+                [this, item]
+                {
+                    resetFlatpakPermissions(item);
+                });
+        };
+    }
+
+    void resetFlatpakPermissions(const J &item)
+    {
+        if (m_busy || m_transactionProcess)
+            return;
+
+        showPermissionProgress("Resetting permission overrides");
+
+        request(
+            J::object({
+                {"op", "reset_flatpak_permissions"},
+                {"target", item},
+                {"confirmed", true}
+            }),
+            [this, item](const J &result)
+            {
+                renderPermissions(
+                    item, result,
+                    "Overrides reset. Restart the application.");
+            },
+            true, {},
+            [this, item](const std::string &error, bool)
+            {
+                reloadPermissions(item, error);
+            });
+    }
+
+    void renderFlatpakPermission(
+        Panel *card, const J &item, const J &permission)
+    {
+        if (str(permission, "kind") == "boolean")
+        {
+            const bool enabled = permission["enabled"].toBool();
+
+            auto *toggle = card->addChild<ui::Switch>(
+                str(permission, "label"));
+
+            size(toggle, -1, 36, true);
+            toggle->setChecked(enabled);
+            toggle->setEnabled(!m_transactionProcess);
+
+            toggle->onToggled =
+                [this, item, permission, enabled](bool value)
+                {
+                    if (value == enabled)
+                        return;
+
+                    m_app.loop().post(
+                        [this, item, permission, value]
+                        {
+                            changeFlatpakPermission(
+                                item, permission, J(value),
+                                permission["enabled"]);
+                        });
+                };
+
+            return;
+        }
+
+        const bool manageable =
+            permission["manageable"].toBool();
+
+        const auto mode = str(permission, "mode");
+        const bool enabled = manageable && mode != "hidden";
+
+        auto *toggle = card->addChild<ui::Switch>(
+            str(permission, "label"));
+
+        size(toggle, -1, 36, true);
+        toggle->setChecked(enabled);
+        toggle->setEnabled(
+            manageable && !m_transactionProcess);
+
+        if (!manageable)
+        {
+            label(card, str(permission, "note"), 11, 400, true);
+            return;
+        }
+
+        toggle->onToggled =
+            [this, item, permission, enabled](bool value)
+            {
+                if (value == enabled)
+                    return;
+
+                const std::string mode =
+                    value ? "read-only" : "hidden";
+
+                m_app.loop().post(
+                    [this, item, permission, mode]
+                    {
+                        changeFlatpakPermission(
+                            item, permission, J(mode),
+                            permission["mode"]);
+                    });
+            };
+
+        if (!enabled)
+            return;
+
+        label(card, "Access level", 11, 400, true);
+
+        const std::vector<std::string> modes{
+            "read-only", "read-write"
+        };
+
+        const int selected = mode == "read-write" ? 1 : 0;
+
+        auto *selector = card->addChild<ui::ComboBox>(
+            std::vector<std::string>{
+                "Read-only", "Read/write"
+            });
+
+        size(selector, -1, 36, true);
+        selector->setCurrentIndex(selected);
+        selector->setEnabled(!m_transactionProcess);
+
+        selector->onActivated =
+            [this, item, permission, modes, selected](int index)
+            {
+                if (index < 0 || size_t(index) >= modes.size()
+                    || index == selected)
+                    return;
+
+                const auto value = modes[index];
+
+                m_app.loop().post(
+                    [this, item, permission, value]
+                    {
+                        changeFlatpakPermission(
+                            item, permission, J(value),
+                            permission["mode"]);
+                    });
+            };
+    }
+
+    void changeFlatpakPermission(
+        const J &item, const J &permission,
+        const J &value, const J &expected)
+    {
+        if (m_busy || m_transactionProcess)
+            return;
+
+        showPermissionProgress(
+            "Updating " + str(permission, "label"));
+
+        request(
+            J::object({
+                {"op", "set_flatpak_permission"},
+                {"target", item},
+                {"id", str(permission, "id")},
+                {"value", value},
+                {"expected", expected}
+            }),
+            [this, item](const J &result)
+            {
+                renderPermissions(
+                    item, result,
+                    "Permission updated. Restart the application.");
+            },
+            true, {},
+            [this, item](const std::string &error, bool)
+            {
+                reloadPermissions(item, error);
+            });
     }
 
     void showPermissionProgress(const std::string &text)
@@ -3848,7 +4100,7 @@ class AppCenter
         bar->setIndeterminate(true);
     }
 
-    void reloadSnapPermissions(
+    void reloadPermissions(
         const J &item, const std::string &notice = "")
     {
         if (m_busy)
@@ -3857,15 +4109,19 @@ class AppCenter
         showPermissionProgress("Checking permissions");
 
         request(
-            J::object({{"op", "snap_permissions"}, {"target", item}}),
+            J::object({
+                {"op", str(item, "source") == "flatpak"
+                           ? "flatpak_permissions" : "snap_permissions"},
+                {"target", item}
+            }),
             [this, item, notice](const J &result)
             {
-                renderSnapPermissions(item, result, notice);
+                renderPermissions(item, result, notice);
             },
             false, {},
             [this, item, notice](const std::string &error, bool)
             {
-                renderSnapPermissions(
+                renderPermissions(
                     item, J::object({{"manageable", false}}),
                     notice.empty() ? error : notice + "\n" + error);
             });
@@ -3891,12 +4147,12 @@ class AppCenter
             }),
             [this, item](const J &result)
             {
-                renderSnapPermissions(item, result, "Permission updated.");
+                renderPermissions(item, result, "Permission updated.");
             },
             true, {},
             [this, item](const std::string &error, bool)
             {
-                reloadSnapPermissions(item, error);
+                reloadPermissions(item, error);
             });
     }
 
@@ -4114,7 +4370,10 @@ class AppCenter
                       12, 600, true);
         }
 
-        if (str(item, "source") == "snap" && item["installed"].toBool())
+        if (item["installed"].toBool() &&
+            (str(item, "source") == "snap" ||
+             (str(item, "source") == "flatpak" &&
+              str(item, "ref_kind") != "runtime")))
         {
             auto *permissions =
                 panel->addChild<ui::Button>("Manage Permissions…");
@@ -4122,7 +4381,7 @@ class AppCenter
             permissions->setEnabled(!m_preview && !m_transactionProcess);
             permissions->onClicked = [this, item]
             {
-                openSnapPermissions(item);
+                openPermissions(item);
             };
         }
 

@@ -1328,6 +1328,251 @@ def file_hash(path):
         return hashlib.file_digest(f, "sha256").hexdigest()
 
 
+# Supported controls for the interactive Flatpak permission editor.
+FLATPAK_BINARY_PERMISSIONS = {
+    "network": ("Network access", "shared", "network"),
+    "audio": ("Audio playback and recording", "sockets", "pulseaudio"),
+}
+
+FLATPAK_FILESYSTEM_PERMISSIONS = {
+    "home": ("Home directory", None),
+    "xdg-download": ("Downloads", "DOWNLOAD"),
+    "xdg-documents": ("Documents", "DOCUMENTS"),
+    "xdg-pictures": ("Pictures", "PICTURES"),
+    "xdg-music": ("Music", "MUSIC"),
+    "xdg-videos": ("Videos", "VIDEOS"),
+}
+
+FLATPAK_ACCESS_MODES = ("hidden", "read-only", "read-write")
+
+
+def flatpak_permission_target(target):
+    """Resolve an exact installed Flatpak application reference."""
+    validate_target(target)
+
+    if (target["source"] != "flatpak"
+            or target.get("ref_kind", "app") != "app"):
+        raise AppCenterError("Expected a Flatpak application.")
+
+    if flatpak_installed(target) is None:
+        raise AppCenterError("This Flatpak application is not installed.")
+
+    return [
+        "flatpak", "info", "--" + target["scope"]
+    ], flatpak_ref(target)
+
+
+def flatpak_permission_directory(directory):
+    """Resolve the current account's configured directory."""
+    if directory is None:
+        return str(Path.home())
+
+    value = run(["xdg-user-dir", directory]).strip()
+
+    if not value or not Path(value).is_absolute():
+        raise AppCenterError("Could not resolve the user directory.")
+
+    return value
+
+
+def flatpak_permission_inventory(target):
+    """Report effective static sandbox permissions."""
+    command, ref = flatpak_permission_target(target)
+
+    metadata = run(command + ["--show-permissions", "--", ref])
+
+    parser = configparser.ConfigParser(interpolation=None)
+
+    try:
+        parser.read_string(metadata)
+    except configparser.Error as error:
+        raise AppCenterError(
+            "Could not read Flatpak permissions."
+        ) from error
+
+    context = parser["Context"] if parser.has_section("Context") else {}
+    permissions = []
+
+    for ident, (label, section, token) in FLATPAK_BINARY_PERMISSIONS.items():
+        values = context.get(section, "").split(";")
+
+        permissions.append({
+            "id": ident,
+            "label": label,
+            "kind": "boolean",
+            "enabled": token in values,
+        })
+
+    for ident, (label, directory) in FLATPAK_FILESYSTEM_PERMISSIONS.items():
+        try:
+            location = flatpak_permission_directory(directory)
+
+            if directory is not None and location == str(Path.home()):
+                raise AppCenterError(
+                    "This directory is not separately configured."
+                )
+
+            mode = run(command + [
+                "--file-access=" + location, "--", ref
+            ]).strip()
+
+            if mode not in FLATPAK_ACCESS_MODES:
+                raise AppCenterError("Unknown filesystem access mode.")
+
+            permissions.append({
+                "id": ident,
+                "label": label,
+                "kind": "filesystem",
+                "mode": mode,
+                "manageable": True,
+            })
+
+        except AppCenterError as error:
+            permissions.append({
+                "id": ident,
+                "label": label,
+                "kind": "filesystem",
+                "manageable": False,
+                "note": str(error),
+            })
+
+    overrides = run([
+        "flatpak", "override", "--user", "--show",
+        "--", target["id"]
+    ])
+
+    return {
+        "manageable": True,
+        "permissions": permissions,
+        "has_overrides": bool(overrides.strip()),
+        "override_scope": "user",
+        "note": (
+            "Static sandbox permissions for your account. "
+            "Changes apply to all installed variants of this "
+            "application ID and require an application restart. "
+            "Portal permissions are managed separately."
+        ),
+    }
+
+
+def set_flatpak_permission(target, ident, value, expected):
+    """Apply and verify an account-specific sandbox override."""
+    with mutation_lock():
+        inventory = flatpak_permission_inventory(target)
+
+        permission = next(
+            (entry for entry in inventory["permissions"]
+             if entry["id"] == ident),
+            None,
+        )
+
+        if permission is None:
+            raise AppCenterError("Unsupported Flatpak permission.")
+
+        if not permission.get("manageable", True):
+            raise AppCenterError("This permission cannot be changed.")
+
+        if ident in FLATPAK_BINARY_PERMISSIONS:
+            if type(value) is not bool or type(expected) is not bool:
+                raise AppCenterError("Invalid permission state.")
+
+            current = permission["enabled"]
+
+            if ident == "network":
+                option = (
+                    "--share=network" if value
+                    else "--unshare=network"
+                )
+            elif ident == "audio":
+                option = (
+                    "--socket=pulseaudio" if value
+                    else "--nosocket=pulseaudio"
+                )
+
+            state_key = "enabled"
+
+        elif ident in FLATPAK_FILESYSTEM_PERMISSIONS:
+            if (value not in FLATPAK_ACCESS_MODES
+                    or expected not in FLATPAK_ACCESS_MODES):
+                raise AppCenterError("Invalid filesystem access mode.")
+
+            current = permission["mode"]
+
+            if value == "hidden":
+                option = "--nofilesystem=" + ident
+            elif value == "read-only":
+                option = "--filesystem=" + ident + ":ro"
+            else:
+                option = "--filesystem=" + ident
+
+            state_key = "mode"
+
+        else:
+            raise AppCenterError("Unsupported Flatpak permission.")
+
+        if current != expected:
+            raise AppCenterError(
+                "Permission state changed. Reload and try again."
+            )
+
+        if current == value:
+            return inventory
+
+        progress("Updating " + permission["label"])
+
+        run([
+            "flatpak", "override", "--user",
+            option, "--", target["id"]
+        ])
+
+        updated = flatpak_permission_inventory(target)
+
+        verified = next(
+            (entry for entry in updated["permissions"]
+             if entry["id"] == ident),
+            None,
+        )
+
+        if verified is None or verified.get(state_key) != value:
+            raise AppCenterError(
+                "The override was written, but the requested "
+                "effective permission could not be verified. "
+                "Reload permissions to inspect the current state."
+            )
+
+        return updated
+
+
+def reset_flatpak_permissions(target, confirmed):
+    """Remove application-specific overrides for the current account."""
+    if confirmed is not True:
+        raise AppCenterError(
+            "Permission reset requires explicit confirmation."
+        )
+
+    with mutation_lock():
+        inventory = flatpak_permission_inventory(target)
+
+        if not inventory["has_overrides"]:
+            return inventory
+
+        progress("Resetting application permission overrides")
+
+        run([
+            "flatpak", "override", "--user",
+            "--reset", "--", target["id"]
+        ])
+
+        updated = flatpak_permission_inventory(target)
+
+        if updated["has_overrides"]:
+            raise AppCenterError(
+                "Could not verify removal of application overrides."
+            )
+
+        return updated
+
+
 def validate_target(target):
     source = target.get("source")
     if source not in ("deb", "flatpak", "snap", "appimage"):
@@ -4202,6 +4447,17 @@ def dispatch(request):
         return set_snap_permission(
             request["target"], request["plug"],
             request["enabled"], request["expected_connected"],
+        )
+    if op == "flatpak_permissions":
+        return flatpak_permission_inventory(request["target"])
+    if op == "reset_flatpak_permissions":
+        return reset_flatpak_permissions(
+            request["target"], request.get("confirmed", False)
+        )
+    if op == "set_flatpak_permission":
+        return set_flatpak_permission(
+            request["target"], request["id"],
+            request["value"], request["expected"],
         )
     if op == "snap_permissions":
         return snap_permissions(request["target"])
